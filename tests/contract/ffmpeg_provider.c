@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 retrodiv <retrodiv@proton.me>
  */
+#include "../../src/media/gml_video_ffmpeg_version.h"
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
@@ -8,10 +9,6 @@
 #include <libswscale/swscale.h>
 #include <stdio.h>
 #include <string.h>
-
-#if LIBAVCODEC_VERSION_MAJOR < 62 || LIBAVFORMAT_VERSION_MAJOR < 62 || LIBAVUTIL_VERSION_MAJOR < 60
-#error Video playback requires FFmpeg 8 or later development headers.
-#endif
 
 typedef struct {
   const char *name;

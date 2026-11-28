@@ -84,17 +84,6 @@ FFMPEG_LIBS ?=
 ANYGM_FFMPEG_DISCOVERED := $(if $(strip $(FFMPEG_CFLAGS)),1)
 endif
 
-ifeq ($(VIDEO_PROVIDER),auto)
-ANYGM_VIDEO_PROVIDER_DYNAMIC := $(if $(ANYGM_FFMPEG_DISCOVERED),1,0)
-else ifeq ($(VIDEO_PROVIDER),dynamic)
-ANYGM_VIDEO_PROVIDER_DYNAMIC := 1
-else ifeq ($(VIDEO_PROVIDER),none)
-ANYGM_VIDEO_PROVIDER_DYNAMIC := 0
-else
-$(error VIDEO_PROVIDER must be auto, dynamic or none)
-endif
-CPPFLAGS += -DANYGM_VIDEO_PROVIDER_DYNAMIC=$(ANYGM_VIDEO_PROVIDER_DYNAMIC)
-
 ANYGM_PXTONE_SOURCES := \
 	src/audio/codecs/gml_pxtone.cpp \
 	src/third_party/pxtone/pxtnData.cpp \

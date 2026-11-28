@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-/* Derived from 274 first-party sources. */
-#define ANYGM_PRODUCER_FINGERPRINT UINT64_C(0x14227aa5599a6a7e)
+/* Derived from 275 first-party sources. */
+#define ANYGM_PRODUCER_FINGERPRINT UINT64_C(0x1a43f28e679c9624)
 
 #endif

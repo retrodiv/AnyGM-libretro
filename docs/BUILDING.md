@@ -6,7 +6,7 @@
 ## Requirements
 
 The Unix build requires C11 and C++11 compilers, an archiver, POSIX threads and
-a standard `make` implementation. FFmpeg 8 or later development headers enable
+a standard `make` implementation. FFmpeg 7.1 or later development headers enable
 the optional dynamic video provider; `pkg-config` supplies their flags by
 default on native builds. Without those headers the core builds with movie
 fallback support. The production build does not download dependencies, run
@@ -72,22 +72,25 @@ the platform-targets section below spells out. `CC`, `CXX`, `AR`,
 `BUILD_DIR` remain caller-owned build inputs.
 
 `VIDEO_PROVIDER` selects movie support. Its default, `auto`, enables the dynamic
-FFmpeg provider when native target headers are discoverable and otherwise builds
-a working core whose movies complete immediately. `dynamic` requires FFmpeg 8
-target headers through `FFMPEG_CFLAGS`; `none` explicitly builds the fallback
-without querying pkg-config or adding FFmpeg SDK flags to compiler commands.
-Cross builds never query host pkg-config, so target headers must be selected
-explicitly. `FFMPEG_LIBS` is used only by the provider qualification probe: the
+FFmpeg provider when pkg-config finds the five native development packages and
+the target compiler sees version headers from FFmpeg 7.1 or newer for all five.
+Otherwise the core builds without video playback and movies complete immediately.
+Cross builds never query host pkg-config: pass the target `FFMPEG_CFLAGS` to
+qualify those headers instead. `dynamic` requires compatible target headers;
+`none` explicitly builds the fallback without querying pkg-config or adding
+FFmpeg SDK flags to compiler commands.
+`FFMPEG_LIBS` is used only by the provider qualification probe: the
 core and static runtime resolve the five shared libraries at runtime and retain
 no FFmpeg link dependency. `make -s runtime-link-libs` prints the selected
 platform loader libraries for C consumers.
 
-At runtime, place compatible FFmpeg 8 shared libraries beside the core or in the
-platform's normal library search path. If they are absent or incompatible,
+At runtime, the platform loader must find shared libraries with the same ABI
+majors as the headers used for the build. A core built against FFmpeg 8 does
+not load FFmpeg 7.1 libraries. If the libraries are absent or incompatible,
 `video_open` logs a bounded warning, reports a closed player and delivers one
 `video_end` event so content waiting for a movie can continue. Adding the
-libraries later makes the next movie-open attempt use them; the core itself does
-not need to be rebuilt.
+matching libraries later makes the next movie-open attempt use them without
+rebuilding, provided the dynamic provider was enabled at build time.
 
 Core and runtime objects rebuild when the selected compiler commands, compilation
 flags or SDK environment change. Linker and archiver settings are tracked separately:

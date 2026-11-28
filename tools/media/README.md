@@ -6,8 +6,9 @@
 The runtime uses FFmpeg's public libavformat, libavcodec, libavutil, libswscale
 and libswresample APIs. These libraries remain separate, replaceable shared
 libraries; no FFmpeg implementation source is imported into the core.
-FFmpeg 8 or later target development headers enable this provider at compile
-time; the core has no FFmpeg link dependency. Formats available at runtime
+FFmpeg 7.1 or later target development headers enable this provider at compile
+time; the core has no FFmpeg link dependency. The runtime libraries must use
+the same ABI majors as the build headers. Formats available at runtime
 depend on the shared provider's enabled decoders and demuxers. Without it,
 movie requests take the documented completion fallback.
 

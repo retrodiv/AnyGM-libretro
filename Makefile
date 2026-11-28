@@ -91,11 +91,6 @@ endif
 REPRODUCIBLE_CFLAGS ?= -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=.
 
 CPPFLAGS += $(addprefix -I,$(ANYGM_RUNTIME_INCLUDE_DIRS))
-ifeq ($(ANYGM_VIDEO_PROVIDER_DYNAMIC),1)
-CPPFLAGS += $(FFMPEG_CFLAGS)
-endif
-LIBRETRO_CPPFLAGS := $(CPPFLAGS) $(addprefix -I,$(ANYGM_LIBRETRO_INCLUDE_DIRS))
-TEST_CPPFLAGS := $(CPPFLAGS) -Itests/support -Itests/unit/content/classic
 CFLAGS += -std=gnu11 -Wall -Wextra $(REPRODUCIBLE_CFLAGS)
 CXXFLAGS += -std=c++11 -Wall -Wextra $(REPRODUCIBLE_CFLAGS)
 CXXFLAGS += -fno-exceptions -fno-rtti -fcheck-new
@@ -116,6 +111,27 @@ ifeq ($(FUZZ),1)
 CFLAGS += -fsanitize=fuzzer-no-link
 CXXFLAGS += -fsanitize=fuzzer-no-link
 endif
+
+ifeq ($(VIDEO_PROVIDER),auto)
+# Qualify the actual target headers, including explicit cross-SDK flags, without linking.
+ANYGM_VIDEO_PROVIDER_DYNAMIC := 0
+ifneq ($(ANYGM_FFMPEG_DISCOVERED),)
+ANYGM_VIDEO_PROVIDER_DYNAMIC := $(shell $(CC) $(CPPFLAGS) $(FFMPEG_CFLAGS) $(CFLAGS) \
+	-E -x c -include src/media/gml_video_ffmpeg_version.h /dev/null >/dev/null 2>&1 && printf 1 || printf 0)
+endif
+else ifeq ($(VIDEO_PROVIDER),dynamic)
+ANYGM_VIDEO_PROVIDER_DYNAMIC := 1
+else ifeq ($(VIDEO_PROVIDER),none)
+ANYGM_VIDEO_PROVIDER_DYNAMIC := 0
+else
+$(error VIDEO_PROVIDER must be auto, dynamic or none)
+endif
+CPPFLAGS += -DANYGM_VIDEO_PROVIDER_DYNAMIC=$(ANYGM_VIDEO_PROVIDER_DYNAMIC)
+ifeq ($(ANYGM_VIDEO_PROVIDER_DYNAMIC),1)
+CPPFLAGS += $(FFMPEG_CFLAGS)
+endif
+LIBRETRO_CPPFLAGS := $(CPPFLAGS) $(addprefix -I,$(ANYGM_LIBRETRO_INCLUDE_DIRS))
+TEST_CPPFLAGS := $(CPPFLAGS) -Itests/support -Itests/unit/content/classic
 
 # Keep separate rounding for multiply and add in runtime arithmetic. Query the effective
 # target so a compiler invoked with -m32 selects the same policy as an i686 cross compiler.
@@ -303,7 +319,7 @@ ffmpeg-check: $(TEST_DIR)/test_ffmpeg_provider
 
 check: ffmpeg-check
 
-$(TEST_DIR)/test_ffmpeg_provider: tests/contract/ffmpeg_provider.c
+$(TEST_DIR)/test_ffmpeg_provider: tests/contract/ffmpeg_provider.c src/media/gml_video_ffmpeg_version.h
 	mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(FFMPEG_LIBS)
 
@@ -331,12 +347,12 @@ $(TEST_DIR)/video_large_fixture.avi: tests/unit/media/video_fixture.py
 	python3 $< $@ --large
 
 $(TEST_DIR)/test_video_codec: tests/unit/media/test_video_codec.c src/media/gml_video_codec.c \
-	src/media/gml_video_provider.c
+	src/media/gml_video_provider.c src/media/gml_video_ffmpeg_version.h
 	mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) -o $@ $(VIDEO_PROVIDER_LDLIBS) -lm
 
 $(TEST_DIR)/test_video_audio: tests/unit/media/test_video_audio.c src/media/gml_video_codec.c \
-	src/media/gml_video_provider.c
+	src/media/gml_video_provider.c src/media/gml_video_ffmpeg_version.h
 	mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< src/media/gml_video_provider.c -o $@ $(VIDEO_PROVIDER_LDLIBS) -lm
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check target isolation and verified-source handling without network or compilation.
+"""Check target isolation and verified-source handling without network or linking.
 
 SPDX-License-Identifier: MIT
 Copyright (c) 2026 retrodiv <retrodiv@proton.me>
@@ -48,25 +48,55 @@ class ProviderPreparation(unittest.TestCase):
                 self.assertNotIn("host_provider", result.stdout)
                 self.assertIn("-DANYGM_VIDEO_PROVIDER_DYNAMIC=0", result.stdout)
 
-    def test_native_auto_provider_keeps_sdk_discovery_and_flags(self):
+    def test_auto_qualifies_target_headers(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            sdk = root / "sdk"
             script = root / "pkg-config"
-            script.write_text('#!/bin/sh\ncase "$1" in\n'
-                              '  --cflags) printf "%s\\n" -I/native-sdk/include ;;\n'
+            marker = root / "called"
+            script.write_text('#!/bin/sh\ntouch "$MARKER"\ncase "$1" in\n'
+                              '  --cflags) printf "%s\\n" "-I$SDK" ;;\n'
                               'esac\n')
             script.chmod(0o755)
-            result = subprocess.run(["make", "-s", "-f", "Makefile", "-f", "-",
-                "VIDEO_PROVIDER=auto", "CROSS_COMPILE=", "platform=unix",
-                f"PKG_CONFIG={script}", "provider-flags"], cwd=ROOT,
-                # Exercise discovery, without inheriting a prepared CI SDK's overrides.
-                env={key: value for key, value in os.environ.items()
-                     if key not in ("FFMPEG_CFLAGS", "FFMPEG_LIBS")},
-                input="provider-flags:\n\t@printf '%s\\n' '$(CPPFLAGS)'\n",
-                capture_output=True, text=True, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("-I/native-sdk/include", result.stdout)
-            self.assertIn("-DANYGM_VIDEO_PROVIDER_DYNAMIC=1", result.stdout)
+            packages = ("avcodec", "avformat", "avutil", "swresample", "swscale")
+            versions_71 = ((61, 19), (61, 7), (59, 39), (5, 3), (8, 3))
+            versions_8 = ((62, 11), (62, 3), (60, 8), (6, 1), (9, 1))
+            env = {key: value for key, value in os.environ.items()
+                   if key not in ("FFMPEG_CFLAGS", "FFMPEG_LIBS")}
+            env.update(MARKER=str(marker), SDK=str(sdk))
+
+            def provider_flags(*settings):
+                result = subprocess.run(["make", "-s", "-f", "Makefile", "-f", "-",
+                    "VIDEO_PROVIDER=auto", "CROSS_COMPILE=", "platform=unix", "CC=cc",
+                    *settings, "provider-flags"], cwd=ROOT, env=env,
+                    input="provider-flags:\n\t@printf '%s\\n' '$(CPPFLAGS)' '$(VIDEO_PROVIDER_LDLIBS)'\n",
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result.stdout
+
+            for label, versions, stale in (("minimum", versions_71, None),
+                                           ("newer", versions_8, None),
+                                           *((p, versions_71, p) for p in packages)):
+                for package, (major, minor) in zip(packages, versions):
+                    header = sdk / f"lib{package}" / "version.h"
+                    header.parent.mkdir(parents=True, exist_ok=True)
+                    header.write_text("#ifndef AV_VERSION_INT\n"
+                                      "#define AV_VERSION_INT(a,b,c) (((a)<<16)|((b)<<8)|(c))\n"
+                                      "#endif\n"
+                                      f"#define LIB{package.upper()}_VERSION_INT "
+                                      f"AV_VERSION_INT({major},{minor},{99 if package == stale else 100})\n")
+                for cross in (False, True):
+                    with self.subTest(sdk=label, cross=cross):
+                        marker.unlink(missing_ok=True)
+                        flags = provider_flags(f"PKG_CONFIG={script}", *(
+                            ("CROSS_COMPILE=target-", f"FFMPEG_CFLAGS=-I{sdk}") if cross else ()))
+                        self.assertEqual(marker.exists(), not cross)
+                        enabled = stale is None
+                        self.assertIn(f"-DANYGM_VIDEO_PROVIDER_DYNAMIC={int(enabled)}", flags)
+                        self.assertEqual(f"-I{sdk}" in flags, enabled)
+                        self.assertEqual("-ldl" in flags, enabled)
+
+            self.assertIn("-DANYGM_VIDEO_PROVIDER_DYNAMIC=0", provider_flags("PKG_CONFIG=false"))
 
     def test_prepared_native_provider_works_without_system_pkg_config(self):
         with tempfile.TemporaryDirectory() as folder:

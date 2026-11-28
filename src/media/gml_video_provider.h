@@ -9,6 +9,7 @@
 #endif
 
 #if ANYGM_VIDEO_PROVIDER_DYNAMIC
+#include "gml_video_ffmpeg_version.h"
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
@@ -17,12 +18,6 @@
 #include <libavutil/mathematics.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
-
-#if LIBAVCODEC_VERSION_MAJOR < 62 || LIBAVFORMAT_VERSION_MAJOR < 62 || \
-    LIBAVUTIL_VERSION_MAJOR < 60 || LIBSWSCALE_VERSION_MAJOR < 9 || \
-    LIBSWRESAMPLE_VERSION_MAJOR < 6
-#error Video playback requires FFmpeg 8 or later development headers.
-#endif
 
 typedef struct GmlVideoProviderApi {
 #define GML_VIDEO_PROVIDER_SYMBOL(name) __typeof__(&name) name
