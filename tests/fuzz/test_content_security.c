@@ -2709,6 +2709,34 @@ static int fast_configuration_cases(const AnygmHostServices *services,const char
   if(!write_file(payload,project.data,project.size) || !write_file(ini,text,strlen(text)) ||
      anygm_content_resolve_path(&router,payload,resolved,sizeof resolved,NULL,0,overrides,sizeof overrides)!=ANYGM_CONTENT_RESOLVE_OK ||
      strcmp(overrides,"$classic=5\n")) return fail("Classic identity did not follow the original project");
+  const char classic_probe[]="input.probe=buffer stop(){"
+    "if(input_size>=8 && read32(input,0)==1234321) reject();return scratch_slice(0,0);}\n";
+  const char member[]="project.gmk";
+  const char classic_anchor[]="[anygm]\npayload=project.gmk\n";
+  ZipEntry classic_entries[]={
+    {(const uint8_t *)member,sizeof member-1,project.data,(uint32_t)project.size,
+      (uint32_t)project.size,0,0,0,0},
+    {(const uint8_t *)"classic.anygm",13,(const uint8_t *)classic_anchor,sizeof classic_anchor-1,
+      sizeof classic_anchor-1,0,0,0,0},
+  };
+  archive=(Buffer){0};
+  ok=build_zip(classic_entries,2,&archive) && write_file(archive_path,archive.data,archive.size);
+  free(archive.data);
+  snprintf(text,sizeof text,"[transforms]\n%s",classic_probe);
+  if(!ok || !write_file(ini,text,strlen(text))) return 0;
+  for(unsigned warm=0;warm<2;warm++){
+    if(anygm_content_resolve_path(&router,archive_path,resolved,sizeof resolved,NULL,0,NULL,0)!=
+         ANYGM_CONTENT_RESOLVE_OK || !read_prefix(resolved,prepared,4) || memcmp(prepared,"FORM",4))
+      return fail("a normalized Classic archive member ran the default source probe");
+  }
+  snprintf(text,sizeof text,"[%s.transforms]\n%s",key,classic_probe);
+  if(!write_file(ini,text,strlen(text)) ||
+     anygm_content_resolve_path(&router,archive_path,resolved,sizeof resolved,NULL,0,NULL,0))
+    return fail("the warm Classic recipe bypassed an identical payload-scoped probe");
+  const char explicit_input[]="[transforms]\ninput=buffer stop(){reject();return slice(0,0);}\n";
+  if(!write_file(ini,explicit_input,sizeof explicit_input-1) ||
+     anygm_content_resolve_path(&router,payload,resolved,sizeof resolved,NULL,0,NULL,0))
+    return fail("a normalized Classic project bypassed an explicit source transform");
   Fixture classic={{0},0};
   if(!build_gm6_executable_fixture(&classic)) return 0;
   fixture_sample_key("payload",classic.data,classic.size,key);
@@ -2719,6 +2747,73 @@ static int fast_configuration_cases(const AnygmHostServices *services,const char
      anygm_content_resolve_path(&router,exe,resolved,sizeof resolved,NULL,0,overrides,sizeof overrides)!=ANYGM_CONTENT_RESOLVE_OK ||
      strcmp(overrides,"$classic_executable=6\n")) return fail("Classic executable identity did not follow its original bytes");
   return 1;
+}
+
+static const char classic_extension_decoy[]="asset.bin";
+static unsigned classic_extension_decoy_opens;
+
+static void *classic_extension_observe_open(void *userdata,const char *path,AnygmFileMode mode){
+  const char *leaf=strrchr(path,'/');
+  if((mode&ANYGM_FILE_READ) && !strcmp(leaf?leaf+1:path,classic_extension_decoy))
+    classic_extension_decoy_opens++;
+  return cache_observed_vfs.file_open(userdata,path,mode);
+}
+
+static int archive_classic_extension_case(const AnygmHostServices *services,const char *root){
+  char archive_path[720],resolved[1536];
+  snprintf(archive_path,sizeof archive_path,"%s/classic-companion.zip",root);
+  Fixture project=legacy_fixture_source(701,"global.fixture_extension_result = fixture_constant;");
+  Fixture base=legacy_fixture(701),name={{0},0},package={{0},0};
+  static const char package_name[]="Fixture Extension";
+  static const char value[]="fixture_extension_value";
+  fixture_string(&name,package_name);
+  size_t extension_tail=base.size+16u; /* Past the included-file and extension headers. */
+  if(extension_tail>project.size || get_u32le(project.data+extension_tail-4u)!=0 ||
+     name.size>sizeof project.data-project.size) return fail("Classic fixture extension slot changed");
+  put_u32le(project.data+extension_tail-4u,1);
+  memmove(project.data+extension_tail+name.size,project.data+extension_tail,project.size-extension_tail);
+  memcpy(project.data+extension_tail,name.data,name.size);
+  project.size+=name.size;
+  fixture_u32(&package,GMLC_CLASSIC_MAGIC); fixture_u32(&package,701);
+  fixture_u32(&package,653); fixture_u32(&package,0); fixture_string(&package,package_name);
+  for(int i=1;i<8;i++) fixture_string(&package,"");
+  fixture_u32(&package,0); fixture_u32(&package,0); fixture_u32(&package,1);
+  fixture_u32(&package,700); fixture_string(&package,"fixture.gml"); fixture_string(&package,"");
+  fixture_u32(&package,2); fixture_string(&package,""); fixture_string(&package,"");
+  fixture_u32(&package,0); fixture_u32(&package,1);
+  fixture_u32(&package,700); fixture_string(&package,"fixture_constant");
+  fixture_string(&package,"\"fixture_extension_value\""); fixture_u32(&package,0);
+  fixture_u32(&package,0); /* Empty inert file body: only its constant is used. */
+  static const char archive_project[]="project.gmk.asset";
+  static const char anchor[]="[anygm]\npayload=project.gmk.asset\n";
+  static const char companion[]="companion.GEX.asset";
+  ZipEntry entries[]={
+    {(const uint8_t *)archive_project,sizeof archive_project-1,
+      project.data,(uint32_t)project.size,(uint32_t)project.size,0,0,0,0},
+    {(const uint8_t *)"project.anygm",13,(const uint8_t *)anchor,sizeof anchor-1,sizeof anchor-1,0,0,0,0},
+    {(const uint8_t *)companion,sizeof companion-1,package.data,(uint32_t)package.size,(uint32_t)package.size,0,0,0,0},
+    {(const uint8_t *)classic_extension_decoy,sizeof classic_extension_decoy-1,
+      package.data,(uint32_t)package.size,(uint32_t)package.size,0,0,0,0},
+  };
+  Buffer archive={0};
+  int ok=build_zip(entries,sizeof entries/sizeof entries[0],&archive) &&
+    write_file(archive_path,archive.data,archive.size);
+  free(archive.data);
+  AnygmHostServices observed=*services;
+  cache_observed_vfs=*services;
+  observed.file_open=classic_extension_observe_open;
+  classic_extension_decoy_opens=0;
+  AnygmContentRouter router={0}; router.host=&observed; router.cache_directory=root;
+  for(unsigned warm=0;ok && warm<2;warm++){
+    if(anygm_content_resolve_path(&router,archive_path,resolved,sizeof resolved,NULL,0,NULL,0)!=
+         ANYGM_CONTENT_RESOLVE_OK) return fail("Classic archive with a companion did not load");
+    uint8_t *bytes=NULL; size_t size=0;
+    ok=read_file(resolved,&bytes,&size) && size>=4 && !memcmp(bytes,"FORM",4) &&
+       memmem(bytes,size,value,sizeof value-1);
+    free(bytes);
+  }
+  if(classic_extension_decoy_opens) return fail("Classic extension lookup opened a noncandidate");
+  return ok || fail("Classic archive did not import a companion with a trailing filename suffix");
 }
 
 static int zip_adapter_scope_cases(const AnygmHostServices *services,const char *root){
@@ -3028,6 +3123,7 @@ int main(void){
          transform_configuration_cases(&services,root) &&
          input_pipeline_cases(&services,root) &&
          selected_configuration_cases(&services,root) &&
+         archive_classic_extension_case(&services,root) &&
          fast_configuration_cases(&services,root) &&
          zip_adapter_scope_cases(&services,root) &&
          recipe_case(&services,root,0) && recipe_case(&services,root,1) &&

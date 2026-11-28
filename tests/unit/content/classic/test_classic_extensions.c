@@ -66,7 +66,7 @@ static int write_fixture_file(const char *path, const Fixture *fixture, size_t l
   return ok;
 }
 
-static int check_extension_alias_import(const AnygmContentTransforms *transforms){
+static int check_extension_alias_import(const AnygmContentTransforms *transforms,int mixed){
   AnygmHostServices host={0};
   host.struct_size=sizeof host;
   host.abi_version=ANYGM_HOST_SERVICES_VERSION;
@@ -79,13 +79,14 @@ static int check_extension_alias_import(const AnygmContentTransforms *transforms
 #endif
   const char *paths[]={
     "tmp/classic_extension_fixture/base.gex",
-    "tmp/classic_extension_fixture/secondary.GEX",
+    "tmp/classic_extension_fixture/secondary.GEX.asset",
     "tmp/classic_extension_fixture/conflict.gex",
     "tmp/classic_extension_fixture/unrelated.gex",
     "tmp/classic_extension_fixture/truncated.gex",
-    "tmp/classic_extension_fixture/embedded.gex",
+    "tmp/classic_extension_fixture/embedded.gex.asset",
     "tmp/classic_extension_fixture/binary.gex",
-    "tmp/classic_extension_fixture/project.gmk.classic-extension-000.gex"
+    "tmp/classic_extension_fixture/project.gmk.classic-extension-000.gex",
+    "tmp/classic_extension_fixture/incomplete.gex.asset"
   };
   Fixture fixtures[]={
     extension_fixture("fixtureextension","fixture.gml",2,2,
@@ -111,16 +112,23 @@ static int check_extension_alias_import(const AnygmContentTransforms *transforms
                       "package_audio_open","open","",NULL,NULL),
     extension_fixture("Fixture Extension","fixture.gml",2,2,
                       "ordinal_placeholder_action","fixture_target",
-                      "#define fixture_target\nreturn 8;\n",NULL,NULL)
+                      "#define fixture_target\nreturn 8;\n",NULL,NULL),
+    extension_fixture("Fixture Extension","fixture.gml",2,2,
+                      "broken_action","fixture_target",
+                      "#define fixture_target\nreturn 5;\n","broken_constant","5")
   };
+  const int fixture_count=sizeof fixtures/sizeof fixtures[0];
+  /* A synthetic wrapped record has a zero schema until the transform restores it. */
+  if(mixed) memset(fixtures[1].data+8,0,4);
   int files_ok=1;
-  for(int i=0;i<8;i++)
-    files_ok &= write_fixture_file(paths[i],&fixtures[i],
-                                   i==4 ? fixtures[i].size-3u : SIZE_MAX);
+  for(int i=0;i<fixture_count;i++)
+    if(!mixed || (i!=4 && i!=8))
+      files_ok &= write_fixture_file(paths[i],&fixtures[i],
+                                     i==4 || i==8 ? fixtures[i].size-3u : SIZE_MAX);
   uint64_t dependency_before=0,dependency_repeat=0,dependency_after=0;
   int dependency_ok=files_ok &&
-    gmlc_classic_extension_dependency_hash(&host,dir,123u,&dependency_before) &&
-    gmlc_classic_extension_dependency_hash(&host,dir,123u,&dependency_repeat) &&
+    gmlc_classic_extension_dependency_hash(&host,dir,NULL,1,123u,&dependency_before) &&
+    gmlc_classic_extension_dependency_hash(&host,dir,NULL,1,123u,&dependency_repeat) &&
     dependency_before==dependency_repeat;
 
   char *extension_names[]={(char*)"Fixture Extension"};
@@ -160,7 +168,7 @@ static int check_extension_alias_import(const AnygmContentTransforms *transforms
   char err[256]={0};
   int imported=files_ok && project.scripts && project.scripts[0].name && project.scripts[1].name &&
     project.constants && project.constants[0].name && project.constants[0].expression &&
-    gmlc_classic_import_extension_aliases(transforms,&manifest,&project,dir,err,sizeof(err));
+    gmlc_classic_import_extension_aliases(transforms,&manifest,&project,dir,1,err,sizeof(err));
   int found_action=0, found_ambiguous=0, found_unrelated=0, found_broken=0;
   int found_embedded=0, embedded_script=0, found_extension_constant=0;
   int found_package_binary=0,found_direct_binary=0,found_ordinal_placeholder=0;
@@ -201,7 +209,7 @@ static int check_extension_alias_import(const AnygmContentTransforms *transforms
   int changed_ok=changed && fputc(0x5a,changed)!=EOF;
   if(changed && fclose(changed)!=0) changed_ok=0;
   dependency_ok = dependency_ok && changed_ok &&
-    gmlc_classic_extension_dependency_hash(&host,dir,123u,&dependency_after) &&
+    gmlc_classic_extension_dependency_hash(&host,dir,NULL,1,123u,&dependency_after) &&
     dependency_after!=dependency_before;
   int ok=imported && !err[0] && project.n_function_aliases==5 && project.n_scripts==3 &&
          found_action && found_ambiguous && !found_unrelated && !found_broken &&
@@ -213,7 +221,7 @@ static int check_extension_alias_import(const AnygmContentTransforms *transforms
   if(!ok) fprintf(stderr,"extension alias fixture failed: aliases=%d error=%s\n",
                   project.n_function_aliases,err);
   gmlc_project_free(&project);
-  for(int i=0;i<8;i++) remove(paths[i]);
+  for(int i=0;i<fixture_count;i++) remove(paths[i]);
 #ifdef _WIN32
   _rmdir(dir);
 #else
@@ -222,17 +230,28 @@ static int check_extension_alias_import(const AnygmContentTransforms *transforms
   return ok;
 }
 
-static int expect_extension_alias_import(void){ return check_extension_alias_import(NULL); }
+static int expect_extension_alias_import(void){ return check_extension_alias_import(NULL,0); }
 
 static int expect_extension_record_context(void){
   const char config[]="[transforms]\nrecord=buffer package(){"
     "if(metadata_size!=16 || read32(metadata,0)!=0x43534c43 || read32(metadata,4)!=3 ||"
     "read32(metadata,8)!=701 || read32(metadata,12))reject();return slice(0,input_size);}\n";
   AnygmContentTransforms *set=anygm_content_transforms_create(); char error[256]={0};
-  int ok=set && anygm_content_transforms_parse(set,config,sizeof config-1,error,sizeof error) &&
-    check_extension_alias_import(set);
+  int ok=set && anygm_content_transforms_parse_layer(set,config,sizeof config-1,1,error,sizeof error) &&
+    check_extension_alias_import(set,0);
   anygm_content_transforms_destroy(set);
   if(!ok) fprintf(stderr,"extension record context: %s\n",error);
+  return ok;
+}
+
+static int expect_normalized_extension(void){
+  const char config[]="[transforms]\nrecord=buffer restore(){"
+    "if(read32(input,8)!=0) reject();write32(work,8,653);return slice(0,input_size);}\n";
+  AnygmContentTransforms *set=anygm_content_transforms_create();
+  char error[256]={0};
+  int ok=set && anygm_content_transforms_parse(set,config,sizeof config-1,error,sizeof error) &&
+    check_extension_alias_import(set,1);
+  anygm_content_transforms_destroy(set);
   return ok;
 }
 
@@ -240,6 +259,7 @@ AnygmTestGroup classic_test_extensions_group(void){
   static const AnygmTestCase cases[]={
     {"alias-import",expect_extension_alias_import},
     {"record-context",expect_extension_record_context},
+    {"normalized-package",expect_normalized_extension},
   };
   const AnygmTestGroup group={
     "classic.extensions",cases,sizeof cases/sizeof cases[0]

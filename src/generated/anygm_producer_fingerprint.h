@@ -11,6 +11,6 @@
 #include <stdint.h>
 
 /* Derived from 274 first-party sources. */
-#define ANYGM_PRODUCER_FINGERPRINT UINT64_C(0xe90852d2f3f8f39b)
+#define ANYGM_PRODUCER_FINGERPRINT UINT64_C(0x14227aa5599a6a7e)
 
 #endif

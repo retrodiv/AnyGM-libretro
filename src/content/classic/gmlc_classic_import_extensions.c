@@ -464,7 +464,7 @@ static void classic_extension_free_aliases(ClassicExtensionAlias *aliases, int c
 /* Return 1 for a parsed/irrelevant package, 0 for malformed input, and -1 for OOM. */
 static int classic_extension_parse_plain(const GmlcClassicManifest *classic,
                                    GmlcProject *project,
-                                   const uint8_t *file_data, size_t file_size){
+                                   const uint8_t *file_data,size_t file_size,int strict){
   ClassicExtensionReader reader;
   memset(&reader,0,sizeof reader);
   reader.data=file_data;
@@ -478,9 +478,9 @@ static int classic_extension_parse_plain(const GmlcClassicManifest *classic,
     free(package_name);
     return reader.oom ? -1 : 0;
   }
-  int relevant=classic_extension_named_by_project(classic,package_name);
+  int relevant=classic && classic_extension_named_by_project(classic,package_name);
   free(package_name);
-  if(!relevant) return 1;
+  if(!relevant && !strict) return 1;
   int scripts_before=project->n_scripts;
   int order_before=project->n_script_order;
   int memory_before=project->n_memory_files;
@@ -525,7 +525,7 @@ static int classic_extension_parse_plain(const GmlcClassicManifest *classic,
       }
       int needs_script=kind==2 && convention==2;
       int binary=kind==1;
-      if((needs_script || binary) && public_name[0] && target_name[0]){
+      if(relevant && (needs_script || binary) && public_name[0] && target_name[0]){
         if(binary){
           char *encoded=classic_extension_external_target(library_name,target_name);
           free(target_name);
@@ -568,7 +568,7 @@ static int classic_extension_parse_plain(const GmlcClassicManifest *classic,
         free(constant_name); free(constant_value);
         goto malformed;
       }
-      if(!classic_extension_add_project_constant(project,constant_name,constant_value)){
+      if(relevant && !classic_extension_add_project_constant(project,constant_name,constant_value)){
         free(constant_name); free(constant_value);
         reader.oom=1;
         goto malformed;
@@ -608,6 +608,7 @@ static int classic_extension_parse_plain(const GmlcClassicManifest *classic,
     }
     free(source);
   }
+  if(strict && reader.pos!=reader.size) goto malformed;
   for(int i=0;i<count;i++){
     const char *target=aliases[i].needs_script
       ? classic_extension_script_target(project,aliases[i].target_name)
@@ -638,6 +639,16 @@ malformed:
   return reader.oom ? -1 : 0;
 }
 
+int gmlc_classic_validate_extension_image(const void *data,size_t size){
+  const uint8_t *bytes=data;
+  if(!bytes || size<8u || size>CLASSIC_EXTENSION_FILE_LIMIT ||
+     import_u32_at(bytes)!=GMLC_CLASSIC_MAGIC) return 0;
+  uint32_t version=import_u32_at(bytes+4u);
+  if(version<700u || version>GMLC_CLASSIC_GM81) return 0;
+  GmlcProject unused={0};
+  return classic_extension_parse_plain(NULL,&unused,bytes+8u,size-8u,1)==1;
+}
+
 /* The parser below this boundary sees only plain, untrusted package bytes. */
 static int classic_extension_parse(const AnygmContentTransforms *transforms,
                                    const GmlcClassicManifest *classic,GmlcProject *project,
@@ -646,6 +657,12 @@ static int classic_extension_parse(const AnygmContentTransforms *transforms,
   if(file_size<8 || import_u32_at(file_data)!=GMLC_CLASSIC_MAGIC) return 1;
   uint32_t version=import_u32_at(file_data+4);
   if(version<700 || version>GMLC_CLASSIC_GM81) return 1;
+  /* Validate the complete plain representation before invoking a default
+   * record transform. A plausible prefix alone does not select this path. */
+  if(anygm_content_transforms_has_priority(transforms,"record",0)){
+    int direct=classic_extension_parse_plain(classic,project,file_data+8u,file_size-8u,1);
+    if(direct) return direct;
+  }
   uint8_t *plain=NULL; size_t plain_size=0;
   if(!gmlc_classic_prepare_record(transforms,GMLC_CLASSIC_RECORD_PACKAGE,version,file_data,file_size,
                                    &plain,&plain_size,err,errcap)) return -2;
@@ -655,7 +672,7 @@ static int classic_extension_parse(const AnygmContentTransforms *transforms,
     if(err && errcap) snprintf(err,errcap,"classic package: invalid normalized header");
     return -2;
   }
-  int result=classic_extension_parse_plain(classic,project,plain+8u,plain_size-8u);
+  int result=classic_extension_parse_plain(classic,project,plain+8u,plain_size-8u,0);
   free(plain);
   return result;
 }
@@ -694,12 +711,23 @@ static void classic_extension_names_free(char **names, size_t count){
   free(names);
 }
 
+/* The archived name selects candidates, never their representation. */
+static int classic_extension_named_candidate(const char *name){
+  for(const char *dot=strchr(name,'.');dot;dot=strchr(dot+1,'.'))
+    if(dot!=name && !strncasecmp(dot,".gex.",5u) && dot[5]) return 1;
+  return 0;
+}
+
 static int classic_extension_names(const AnygmHostServices *host,const char *project_dir,
+                                   const char *project_path,int discover_companions,
                                    char ***names_out, size_t *count_out){
   *names_out=NULL; *count_out=0;
   if(!host || !host->directory_open || !host->directory_read || !host->directory_close) return 1;
   void *directory=host->directory_open(host->userdata,project_dir);
   if(!directory) return 1;
+  const char *project_name=project_path;
+  if(project_path) for(const char *p=project_path;*p;p++)
+    if(*p=='/' || *p=='\\') project_name=p+1;
   char **names=NULL;
   size_t count=0,capacity=0;
   for(;;){
@@ -710,8 +738,12 @@ static int classic_extension_names(const AnygmHostServices *host,const char *pro
     if(result==ANYGM_RESULT_END) break;
     if(result!=ANYGM_OK){ classic_extension_names_free(names,count);
       host->directory_close(host->userdata,directory); return 0; }
-    if(!classic_extension_suffix(entry.name) ||
+    if(!entry.name[0] || strpbrk(entry.name,"/\\:") || !strcmp(entry.name,".") ||
+       !strcmp(entry.name,"..") || (entry.flags&ANYGM_FILE_INFO_DIRECTORY) ||
+       (project_name && !strcmp(entry.name,project_name)) ||
        classic_extension_ordinal_placeholder(entry.name)) continue;
+    if(!classic_extension_suffix(entry.name) &&
+       (!discover_companions || !classic_extension_named_candidate(entry.name))) continue;
     if(count==capacity){
       size_t next=capacity ? capacity*2u : 8u;
       char **grown=(char**)realloc(names,next*sizeof(*grown));
@@ -761,11 +793,11 @@ static void classic_extension_hash_u64(uint64_t *hash, uint64_t value){
 }
 
 int gmlc_classic_extension_dependency_hash(const AnygmHostServices *host,
-                                           const char *project_dir,
+                                           const char *project_dir,const char *project_path,int discover_companions,
                                            uint64_t seed, uint64_t *hash_out){
   if(!project_dir || !*project_dir || !hash_out) return 0;
   char **names=NULL; size_t count=0;
-  if(!classic_extension_names(host,project_dir,&names,&count)) return 0;
+  if(!classic_extension_names(host,project_dir,project_path,discover_companions,&names,&count)) return 0;
   uint64_t hash=seed;
   const uint8_t domain[4]={'G','E','X',0};
   classic_extension_hash_bytes(&hash,domain,sizeof(domain));
@@ -790,7 +822,7 @@ int gmlc_classic_extension_dependency_hash(const AnygmHostServices *host,
 
 int gmlc_classic_import_extension_aliases(const AnygmContentTransforms *transforms,const GmlcClassicManifest *classic,
                                           GmlcProject *project,
-                                          const char *project_dir,
+                                          const char *project_dir,int discover_companions,
                                           char *err, size_t errcap){
   if(err && errcap) err[0]='\0';
   if(!classic || !project || !project_dir || !*project_dir){
@@ -806,7 +838,7 @@ int gmlc_classic_import_extension_aliases(const AnygmContentTransforms *transfor
     return 0;
   }
   char **names=NULL; size_t count=0;
-  int ok=classic_extension_names(project->host,project_dir,&names,&count);
+  int ok=classic_extension_names(project->host,project_dir,project->yyp_path,discover_companions,&names,&count);
   for(size_t i=0;ok && i<count;i++){
     char *path=gmlc_path_join(project_dir,names[i]);
     if(!path){ ok=0; break; }

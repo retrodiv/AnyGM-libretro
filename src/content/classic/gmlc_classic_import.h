@@ -20,12 +20,14 @@ int gmlc_classic_import_scripts(const GmlcClassicManifest *classic,
  * unrelated or malformed packages are a non-fatal compatibility fallback. */
 int gmlc_classic_import_extension_aliases(const AnygmContentTransforms *transforms,const GmlcClassicManifest *classic,
                                           GmlcProject *project,
-                                          const char *project_dir,
+                                          const char *project_dir,int discover_companions,
                                           char *err, size_t errcap);
+/* Validate the plain package structure without importing project resources. */
+int gmlc_classic_validate_extension_image(const void *data,size_t size);
 /* Fold every sibling extension payload visible to the importer into an
  * existing cache hash. Enumeration is deterministic on every platform. */
 int gmlc_classic_extension_dependency_hash(const AnygmHostServices *host,
-                                           const char *project_dir,
+                                           const char *project_dir,const char *project_path,int discover_companions,
                                            uint64_t seed, uint64_t *hash_out);
 int gmlc_classic_import_sprites(const GmlcClassicManifest *classic,
                                 GmlcProject *project, const char *cache_dir,

@@ -1029,6 +1029,7 @@ static int file_magic_kind(const AnygmContentRouter *router,const char *path){
   if(n==4 && !memcmp(b,"FORM",4)) return 1;
   if(n==4 && b[0]=='P' && b[1]=='K' &&
      ((b[2]==3 && b[3]==4)||(b[2]==5 && b[3]==6)||(b[2]==7 && b[3]==8))) return 2;
+  if(n==4 && zu32(b)==GMLC_CLASSIC_MAGIC) return 3;
   return 0;
 }
 typedef struct ZipSeenNames {
@@ -1638,6 +1639,7 @@ static int load_archive_content_depth(const AnygmContentRouter *router,const cha
    * priority. The staged copy is untrusted input reparsed on every load; a copy
    * that no longer parses is a corrupted cache entry and rejects the load rather than dropping
    * directives the archive declared. */
+  int anchored=0;
   {
     AnygmFileInfo anchor_info;
     if(anygm_vfs_stat(router->host,anchor_copy,&anchor_info) &&
@@ -1655,13 +1657,14 @@ static int load_archive_content_depth(const AnygmContentRouter *router,const cha
                     "archive: staged anchor copy is corrupt: %s",anchor_copy);
         return 0;
       }
+      anchored=1;
     }
   }
   int magic=file_magic_kind(router,resolved);
   if(kind=='N' || (kind!='S' && magic==2))
     return load_archive_content_depth(router,resolved,content_path,cpsz,asset_root,arsz,
                                       content_overrides,content_overrides_size,depth+1);
-  if(kind=='S'){
+  if(kind=='S' || (kind=='C' && anchored && magic==3)){
     /* The generated payload lands in the cache, so the extracted tree stays the asset root the
      * content opens by path. Route executable members through the same Classic/Cabinet boundary
      * as a directly selected path. */
@@ -1778,7 +1781,8 @@ static int classic_dependency_context(const AnygmContentRouter *router,const cha
   const char *name=path+strlen(path);
   while(name>path && name[-1]!='/' && name[-1]!='\\') name--;
   uint64_t hash=cache_hash_bytes(name,strlen(name));
-  return gmlc_classic_extension_dependency_hash(router->host,source_dir,hash,&hash) &&
+  return gmlc_classic_extension_dependency_hash(router->host,source_dir,path,
+    router->configuration->archive_member,hash,&hash) &&
     gmlc_classic_fidelity_dependency_hash(router->host,path,hash,out);
 }
 
@@ -1840,7 +1844,8 @@ static int write_classic_package(const AnygmContentRouter *router,ClassicCandida
   } else if(capacity) dependencies[0]=0;
   GmlcProject project;
   if(!gmlc_classic_project_import_manifest(candidate->transforms,&project,router->host,path,
-       original,original_size,&candidate->manifest,directory,capture_included_dependency,&record,
+       original,original_size,&candidate->manifest,directory,router->configuration->archive_member,
+       capture_included_dependency,&record,
        error,error_size)) return 0;
   /* Exports in this directory are derived package files. Rebuilding must
    * replace them even when the original runner's export was non-overwriting. */
@@ -1907,8 +1912,8 @@ static int route_input_image(const AnygmContentRouter *router,const char *path,c
   return 1;
 }
 
-/* A byte-identical result declines adaptation and resumes ordinary routing.
- * Only changed output is eligible for the deterministic recipe cache. */
+/* A byte-identical adapter result declines adaptation. A directly recognized
+ * Classic manifest can proceed here to reuse it when building the package. */
 static int load_input_pipeline(const AnygmContentRouter *router,const char *path,
                                 char *content_path,size_t content_size,
                                 char *asset_root,size_t asset_root_size,
@@ -1921,15 +1926,25 @@ static int load_input_pipeline(const AnygmContentRouter *router,const char *path
 
   int outer_zip_input=!config->archive_member && config->zip_key[0] &&
     anygm_content_config_key_has_input(config->ini,config->zip_key);
+  /* Only the default candidate probe yields to an already normalized project.
+   * An explicit input, final step, or content-scoped probe keeps its priority. */
+  int try_plain=!outer_zip_input &&
+    anygm_content_transforms_has_priority(router->transforms,"input.probe",0) &&
+    !anygm_content_transforms_has(router->transforms,"input") &&
+    !anygm_content_transforms_has(router->transforms,"input.final");
   uint64_t source_size=0;
   CacheFingerprint source_hash,recipe;
-  uint8_t identity[56];
+  uint8_t identity[59];
   if(!file_size64(router,path,&source_size) ||
      !source_fingerprint(router,path,source_size,&source_hash)) return -1;
   memcpy(identity,source_hash.bytes,16);
   if(outer_zip_input) anygm_content_transforms_scoped_hash(router->transforms,UINT_MAX,identity+16);
   else anygm_content_transforms_hash(router->transforms,identity+16);
   cache_put_u64(identity+48,cache_producer_fingerprint());
+  /* The program hash alone does not encode a declaration's layer. */
+  identity[56]=(uint8_t)try_plain;
+  identity[57]=(uint8_t)anygm_content_transforms_has_priority(router->transforms,"record",0);
+  identity[58]=(uint8_t)config->archive_member;
   if(!gml_imohash(identity,sizeof identity,recipe.bytes)) return -1;
   const char *cache=router->cache_directory?router->cache_directory:"tmp";
   char directory[1400],marker[1536],output[1536],error[256]={0};
@@ -1972,10 +1987,20 @@ static int load_input_pipeline(const AnygmContentRouter *router,const char *path
   if(!anygm_vfs_read_all(router->host,path,&original,&original_size,
                          (size_t)ANYGM_TRANSFORM_MAX_INPUT_BYTES)) goto done;
   if(!bind_patch_resources(router,path,selected,error,sizeof error)) goto done;
-  content_log(router,ANYGM_CONTENT_LOG_INFO,"input pipeline: executing source adapters");
-  if(!anygm_content_source_prepare_scoped(selected,original,original_size,validate_source_candidate,
-       &candidate,outer_zip_input?&zip_scope:NULL,&image,&image_size,error,sizeof error)) goto done;
-  int changed=image && (image_size!=original_size || memcmp(image,original,image_size));
+  int direct_classic=try_plain && original_size>=32u &&
+    zu32(original)==GMLC_CLASSIC_MAGIC &&
+    (zu32(original+4u)==GMLC_CLASSIC_GM7 || zu32(original+4u)==GMLC_CLASSIC_GM7_ALT) &&
+    zu32(original+28u)>=700u && zu32(original+28u)<=GMLC_CLASSIC_GM7_ALT &&
+    validate_source_candidate(&candidate,original,original_size,error,sizeof error);
+  if(direct_classic){
+    image=original;
+    image_size=original_size;
+  } else {
+    content_log(router,ANYGM_CONTENT_LOG_INFO,"input pipeline: executing source adapters");
+    if(!anygm_content_source_prepare_scoped(selected,original,original_size,validate_source_candidate,
+         &candidate,outer_zip_input?&zip_scope:NULL,&image,&image_size,error,sizeof error)) goto done;
+  }
+  int changed=direct_classic || (image && (image_size!=original_size || memcmp(image,original,image_size)));
   int zip=changed && image_size>=4u && !memcmp(image,"PK\003\004",4);
   if(!config->archive_member && config->zip_key[0] && (!changed || zip) &&
      anygm_content_transforms_patch_count(selected)){
@@ -2021,7 +2046,9 @@ static int load_input_pipeline(const AnygmContentRouter *router,const char *path
                                      output_hash,output_size,metadata))
     content_log(router,ANYGM_CONTENT_LOG_WARN,"input pipeline: could not publish cache marker");
   cache_fingerprint_hex(source_hash,hex);
-  content_log(router,ANYGM_CONTENT_LOG_INFO,"input pipeline: normalized %s imohash %s",path,hex);
+  content_log(router,ANYGM_CONTENT_LOG_INFO,direct_classic?
+    "input pipeline: accepted normalized project %s imohash %s":
+    "input pipeline: normalized %s imohash %s",path,hex);
   result=1;
 done:
   if(result<0){
@@ -2031,7 +2058,9 @@ done:
   }
 cleanup:
   gmlc_classic_manifest_free(&candidate.manifest);
-  anygm_content_transforms_destroy(selected);free(metadata);free(original);free(image);
+  anygm_content_transforms_destroy(selected);free(metadata);
+  if(image!=original) free(image);
+  free(original);
   return result;
 }
 
@@ -2045,8 +2074,10 @@ static int load_classic_project_content(const AnygmContentRouter *router,const c
   uint64_t src_size=0;
   if(!file_size64(router,srcpath,&src_size) ||
      !source_fingerprint(router,srcpath,src_size,&src_hash)) return 0;
-  uint8_t transform_hash[32];
+  uint8_t transform_hash[34];
   anygm_content_transforms_hash(router->transforms,transform_hash);
+  transform_hash[32]=(uint8_t)anygm_content_transforms_has_priority(router->transforms,"record",0);
+  transform_hash[33]=(uint8_t)router->configuration->archive_member;
   uint64_t source_context=cache_hash_bytes(transform_hash,sizeof transform_hash);
   char outdir[768],outwin[900],marker[900];
   if(!cache_directory(router,base,stem,"anygm-classic",ANYGM_CACHE_CLASSIC_PROJECT,

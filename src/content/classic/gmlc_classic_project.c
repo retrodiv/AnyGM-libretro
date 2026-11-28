@@ -11,13 +11,21 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char *classic_stem(const char *path){
+static int classic_gmk_suffix(const char *suffix){
+  return suffix[0]=='.' && (suffix[1]=='g' || suffix[1]=='G') &&
+    (suffix[2]=='m' || suffix[2]=='M') && (suffix[3]=='k' || suffix[3]=='K');
+}
+
+static char *classic_stem(const char *path,int archived_gm7){
   const char *base = strrchr(path, '/');
   const char *backslash = strrchr(path, '\\');
   if(backslash && (!base || backslash > base)) base = backslash;
   base = base ? base + 1 : path;
   const char *dot = strrchr(base, '.');
   size_t length = dot && dot > base ? (size_t)(dot - base) : strlen(base);
+  /* An additional archive suffix must not change the compiled project name. */
+  if(archived_gm7 && dot && length>4u && classic_gmk_suffix(dot-4u) &&
+     (strlen(dot)!=4u || !classic_gmk_suffix(dot))) length-=4u;
   char *stem = (char*)malloc(length + 1);
   if(stem){ memcpy(stem, base, length); stem[length] = '\0'; }
   return stem;
@@ -288,7 +296,7 @@ int gmlc_classic_project_load_image(const AnygmContentTransforms *transforms,Gml
   int ok=gmlc_classic_manifest(transforms,image?image:project_data,image?image_size:project_size,
                                &manifest,err,errcap) &&
     gmlc_classic_project_import_manifest(transforms,project,host,project_path,project_data,
-      project_size,&manifest,cache_dir,NULL,NULL,err,errcap);
+      project_size,&manifest,cache_dir,0,NULL,NULL,err,errcap);
   gmlc_classic_manifest_free(&manifest);
   free(project_data);
   return ok;
@@ -297,7 +305,7 @@ int gmlc_classic_project_load_image(const AnygmContentTransforms *transforms,Gml
 int gmlc_classic_project_import_manifest(const AnygmContentTransforms *transforms,
     GmlcProject *project,const AnygmHostServices *host,const char *project_path,
     const void *original,size_t original_size,GmlcClassicManifest *manifest,
-    const char *cache_dir,GmlcClassicIncludedObserver observe,void *context,
+    const char *cache_dir,int discover_companions,GmlcClassicIncludedObserver observe,void *context,
     char *err,size_t errcap){
   gmlc_project_init(project);
   project->host=host;
@@ -316,13 +324,15 @@ int gmlc_classic_project_import_manifest(const AnygmContentTransforms *transform
     &manifest->game_information,&game_information,err,errcap);
   project->classic_game_information=game_information.data;
   project->classic_game_information_size=game_information.size;
-  project->name = classic_stem(project_path);
+  project->name = classic_stem(project_path,discover_companions &&
+    (project->classic_version==GMLC_CLASSIC_GM7 || project->classic_version==GMLC_CLASSIC_GM7_ALT));
   project->root_dir = gmlc_path_dirname(project_path);
   project->yyp_path = gmlc_strdup(project_path);
   int ok = game_information_ok && project->name && project->root_dir && project->yyp_path &&
     classic_import_metadata(manifest,project,cache_dir,observe,context,err,errcap) &&
     gmlc_classic_import_scripts(manifest, project, cache_dir, err, errcap) &&
-    gmlc_classic_import_extension_aliases(transforms,manifest, project, project->root_dir, err, errcap) &&
+    gmlc_classic_import_extension_aliases(transforms,manifest,project,project->root_dir,
+                                         discover_companions,err,errcap) &&
     gmlc_classic_import_sprites(manifest, project, cache_dir, err, errcap) &&
     gmlc_classic_import_backgrounds(manifest, project, cache_dir, err, errcap) &&
     gmlc_classic_import_sounds(manifest, project, cache_dir, err, errcap) &&
